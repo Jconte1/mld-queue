@@ -133,6 +133,44 @@ function projectFile(relativePath: string) {
 }
 
 async function main() {
+  const centralDate = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit",
+  });
+  for (const [date, offset] of [
+    ["2026-12-28", "-06:00"],
+    ["2026-07-28", "-05:00"],
+    ["2026-03-08", "-06:00"],
+    ["2026-03-09", "-05:00"],
+    ["2026-11-01", "-05:00"],
+    ["2026-11-02", "-06:00"],
+    ["2027-01-01", "-06:00"],
+  ]) {
+    const shaped = buildDeliveryRequestedDateAcumaticaPayload(payload({ requestedDeliveryDate: date }));
+    const details = shaped.Details as Array<{ RequestedOn: { value: string } }>;
+    for (const detail of details) {
+      assertEqual(detail.RequestedOn.value, `${date}T00:00:00${offset}`, `target midnight ${date}`);
+      assertEqual(centralDate.format(new Date(detail.RequestedOn.value)), date, `ERP calendar date ${date}`);
+    }
+  }
+  assertEqual(
+    centralDate.format(new Date("2026-12-28T00:00:00-05:00")),
+    "2026-12-27",
+    "reproduce the SO38056 winter date regression"
+  );
+  const winterOrder = (date: string) => orderRow({ lines: [
+    { id: "line-1", LineNbr: field(1), RequestedOn: field(`${date}T00:00:00-06:00`) },
+  ] });
+  const winterClient = mockClient([winterOrder("2026-12-10")], [winterOrder("2026-12-28")]);
+  const winterResult = await processDeliveryRequestedDateJob(payload({
+    dryRun: false, originalDeliveryDate: "2026-12-10", requestedDeliveryDate: "2026-12-28", lineNumbers: [1],
+  }), winterClient.client, {});
+  assertEqual(winterResult.status, "written", "winter date verifies after write");
+  const shiftedClient = mockClient([winterOrder("2026-12-10")], [winterOrder("2026-12-27")]);
+  const shiftedResult = await processDeliveryRequestedDateJob(payload({
+    dryRun: false, originalDeliveryDate: "2026-12-10", requestedDeliveryDate: "2026-12-28", lineNumbers: [1],
+  }), shiftedClient.client, {});
+  assertEqual(resultReason(shiftedResult), "requested_date_verification_failed", "previous-day readback fails closed");
+
   const dryRunClient = mockClient();
   const dryRunResult = await processDeliveryRequestedDateJob(payload(), dryRunClient.client, {});
   assertEqual(dryRunResult.status, "dry_run", "dry-run status");

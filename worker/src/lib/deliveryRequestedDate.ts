@@ -78,7 +78,18 @@ function normalizeDateKey(value: string, fieldName: string) {
 }
 
 function requestedOnDateTime(dateKey: string) {
-  return `${dateKey}T00:00:00-05:00`;
+  // Acumatica returns dates in Central time, not Denver time. Resolve the
+  // target midnight's offset so winter dates cannot become the previous day.
+  const offset = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Chicago",
+    timeZoneName: "longOffset",
+  })
+    .formatToParts(new Date(`${dateKey}T06:00:00Z`))
+    .find((part) => part.type === "timeZoneName")?.value;
+  if (!offset || !/^GMT-[0-9]{2}:[0-9]{2}$/.test(offset)) {
+    throw new Error("Unable to resolve Acumatica requested-date timezone offset");
+  }
+  return `${dateKey}T00:00:00${offset.slice(3)}`;
 }
 
 function normalizeLineNumbers(value: unknown) {
