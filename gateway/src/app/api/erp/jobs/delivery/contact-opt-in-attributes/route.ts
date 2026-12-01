@@ -16,7 +16,7 @@ const bodySchema = z
     phoneCallOptIn: falseOnly.optional(),
     source: z.string().trim().min(1),
     reason: z.string().trim().min(1),
-    dryRun: z.boolean().optional().default(true),
+    dryRun: z.literal(false).optional(),
   })
   .strict()
   .refine(
@@ -48,7 +48,6 @@ export async function POST(req: Request) {
       contactId: body.contactId.trim(),
       source: body.source.trim(),
       reason: body.reason.trim(),
-      dryRun: body.dryRun,
     };
 
     if (body.smsOptIn !== undefined) payload.smsOptIn = body.smsOptIn;

@@ -86,7 +86,7 @@ async function main() {
   assert(normalized.source === "twilio_stop", "source is trimmed", failures);
   assert(normalized.reason === "customer_sms_opt_out", "reason is trimmed", failures);
   assert(normalized.smsOptIn === false, "smsOptIn false is accepted", failures);
-  assert(normalized.dryRun === true, "dryRun defaults true", failures);
+  assert(!("dryRun" in normalized), "normalized payload has no dry-run switch", failures);
 
   assertThrows(
     () =>
@@ -137,34 +137,42 @@ async function main() {
   assert(!serializedPayload.includes("\"value\":true"), "payload never writes true", failures);
 
   const dry = fakeClient({ states: [contactState({ sms: true })] });
-  const dryResult = await processDeliveryContactOptInAttributesJob(
-    {
+  let previewRejected = false;
+  try {
+    await processDeliveryContactOptInAttributesJob({
       contactId: "129387",
       smsOptIn: false,
       source: "twilio_stop",
       reason: "customer_sms_opt_out",
       dryRun: true,
-    },
-    dry.client,
-    {}
-  );
-  assert(dryResult.status === "dry_run", "payload dry-run returns dry_run", failures);
-  assert(dry.calls.fetch === 0 && dry.calls.put === 0, "dry-run skips GET and PUT", failures);
+    }, dry.client, {});
+  } catch {
+    previewRejected = true;
+  }
+  assert(previewRejected, "old preview jobs are rejected rather than converted to writes", failures);
+  assert(dry.calls.fetch === 0 && dry.calls.put === 0, "rejected previews make no ERP calls", failures);
 
-  const envDry = fakeClient({ states: [contactState({ sms: true })] });
+  const envDry = fakeClient({ states: [contactState({ sms: true })],
+    verificationStates: [contactState({ sms: false })] });
   const envDryResult = await processDeliveryContactOptInAttributesJob(
     {
       contactId: "129387",
       smsOptIn: false,
       source: "twilio_stop",
       reason: "customer_sms_opt_out",
-      dryRun: false,
     },
     envDry.client,
     { ACUMATICA_CONTACT_OPT_IN_DRY_RUN: "true" }
   );
-  assert(envDryResult.status === "dry_run", "env dry-run overrides payload", failures);
-  assert(envDry.calls.fetch === 0 && envDry.calls.put === 0, "env dry-run skips reads and writes", failures);
+  assert(envDryResult.status === "written", "obsolete env cannot disable a contact write", failures);
+  assert(envDry.calls.fetch === 2 && envDry.calls.put === 1, "no dryRun parameter reads, writes and verifies", failures);
+  const defaultLive = fakeClient({ states: [contactState({ sms: true })],
+    verificationStates: [contactState({ sms: false })] });
+  const defaultResult = await processDeliveryContactOptInAttributesJob({
+    contactId: "129387", smsOptIn: false, source: "twilio_stop", reason: "customer_sms_opt_out",
+  }, defaultLive.client, {});
+  assert(defaultResult.status === "written" && defaultLive.calls.put === 1,
+    "unset envs default to a verified write", failures);
 
   const disabled = fakeClient({ states: [contactState({ sms: true })] });
   const disabledResult = await processDeliveryContactOptInAttributesJob(

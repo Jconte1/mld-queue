@@ -117,11 +117,14 @@ export async function enqueueJob(input: EnqueueInput): Promise<{ jobId: string }
 
 export async function enqueueContactConsent(input: EnqueueInput) {
   const payload = { ...input.payload };
+  if (payload.dryRun !== undefined && payload.dryRun !== false) {
+    throw new Error("Contact opt-in writebacks no longer support dry-run jobs");
+  }
+  delete payload.dryRun;
   const contactId = String(payload.contactId);
   const event = validateSmsConsent(payload);
   if (event) payload.smsConsent = event;
-  const dryRun = payload.dryRun !== false;
-  const jobId = event && !dryRun ? smsConsentActionJobId(contactId, event.actionId) : randomUUID();
+  const jobId = event ? smsConsentActionJobId(contactId, event.actionId) : randomUUID();
   const vendorId = input.vendorId ?? VENDOR_ID;
   const saved = await prisma.$transaction(async tx => {
     await tx.$executeRaw`SET LOCAL lock_timeout = '10s'`;
@@ -134,7 +137,7 @@ export async function enqueueContactConsent(input: EnqueueInput) {
       }
       return { job: existing, reused: true };
     }
-    if (event && !dryRun) {
+    if (event) {
       const rows = await tx.$queryRaw<Array<{ state: SmsConsentRevision }>>`
         SELECT state FROM contact_sms_consent_states WHERE "contactId" = ${contactId}`;
       const next = advanceSmsConsent(rows[0]?.state ?? null, event, payload.smsOptIn as boolean);

@@ -68,7 +68,7 @@ async function main() {
   });
   const event = (id: string, optIn: boolean, time: string, actionId = id) => ({
     contactId: "123", smsOptIn: optIn, source: optIn ? "twilio_start" : "twilio_stop", reason: "mocked",
-    dryRun: false, smsConsent: { eventId: id, actionId, phone: "+13035551234", occurredAt: time },
+    smsConsent: { eventId: id, actionId, phone: "+13035551234", occurredAt: time },
   });
   const stop = event("stop", false, "2026-11-30T10:00:00.000Z");
   const start = event("start", true, "2026-11-30T10:00:01.000Z");
@@ -84,10 +84,12 @@ async function main() {
   assert.equal((await post({ ...start, smsConsent: { ...start.smsConsent, optIn: false } })).status, 400);
   assert.equal((await post({ ...start, smsConsent: { ...start.smsConsent, phone: "3035551234" } })).status, 400);
   assert.equal((await post({ ...start, smsConsent: { ...start.smsConsent, occurredAt: "bad" } })).status, 400);
-  assert.equal((await post({ ...start, dryRun: true })).status, 202);
+  assert.equal((await post({ ...start, dryRun: true })).status, 400);
+  await assert.rejects(() => enqueue({ ...start, dryRun: true }), /no longer support dry-run/);
   assert.equal(states.size, 0);
   const stopped = await enqueue(stop);
   const started = await enqueue(start);
+  assert.equal("dryRun" in jobs.get(started.jobId).payload, false);
   assert.equal(started.smsRevision, 2);
   const persistedStart = jobs.get(started.jobId);
   persistedStart.payload.smsConsent = Object.fromEntries(Object.entries(persistedStart.payload.smsConsent).reverse());

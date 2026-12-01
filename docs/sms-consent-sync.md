@@ -9,7 +9,6 @@ POST `/api/erp/jobs/delivery/contact-opt-in-attributes` accepts:
   "smsOptIn": true,
   "source": "twilio_start",
   "reason": "verified inbound START",
-  "dryRun": false,
   "smsConsent": {
     "eventId": "immutable-delivery-event-id",
     "actionId": "stable-delivery-action-id:enqueue-generation",
@@ -24,7 +23,10 @@ Twilio's signature and START event. Queue does not independently call Twilio.
 Other event sources are `twilio_stop`, `twilio_21610`, and `send_gate_repair`; all
 require `smsOptIn: false`. Optional `smsConsent.optIn` must match `smsOptIn`.
 Email and phone-call opt-in remain false-only. Legacy false-only requests without
-`smsConsent` remain accepted. Dry run defaults to true and does not advance state.
+`smsConsent` remain accepted. Contact writebacks execute normally without a dry-run
+setting. `ACUMATICA_CONTACT_OPT_IN_DRY_RUN` is obsolete and can be deleted.
+Old `dryRun: false` payloads remain compatible; `dryRun: true` jobs/requests are
+rejected before queuing or ERP access, never converted into live writes.
 
 ## Coordination
 

@@ -27,7 +27,6 @@ export type DeliveryContactOptInAttributesPayload = {
   phoneCallOptIn?: false;
   source: string;
   reason: string;
-  dryRun: boolean;
 };
 
 export type DeliveryContactOptInAttributeValueState = {
@@ -65,15 +64,6 @@ function stringValue(payload: Record<string, unknown>, key: string) {
   return value.trim();
 }
 
-function booleanValue(payload: Record<string, unknown>, key: string, fallback: boolean) {
-  const value = payload[key];
-  if (value === undefined) return fallback;
-  if (typeof value !== "boolean") {
-    throw new Error(`${key} must be a boolean`);
-  }
-  return value;
-}
-
 function optionalFalseValue(
   payload: Record<string, unknown>,
   key: DeliveryContactOptInField
@@ -87,10 +77,6 @@ function optionalFalseValue(
 
 function envFlagEnabled(envSource: EnvSource, name: string) {
   return envSource[name]?.trim().toLowerCase() !== "false";
-}
-
-function envDryRunEnabled(envSource: EnvSource) {
-  return envSource.ACUMATICA_CONTACT_OPT_IN_DRY_RUN?.trim().toLowerCase() === "true";
 }
 
 function allowedContactId(envSource: EnvSource) {
@@ -119,12 +105,15 @@ export function normalizeDeliveryContactOptInAttributesPayload(
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
     throw new Error("payload is required");
   }
+  // Never reinterpret an old preview job as permission to write.
+  if (payload.dryRun !== undefined && payload.dryRun !== false) {
+    throw new Error("Contact opt-in writebacks no longer support dry-run jobs");
+  }
 
   const normalized: DeliveryContactOptInAttributesPayload = {
     contactId: stringValue(payload, "contactId"),
     source: stringValue(payload, "source"),
     reason: stringValue(payload, "reason"),
-    dryRun: booleanValue(payload, "dryRun", true),
   };
 
   const smsConsent = validateSmsConsent(payload);
@@ -227,14 +216,13 @@ function responseSummary(body: unknown) {
 function resultBase(params: {
   payload: DeliveryContactOptInAttributesPayload;
   envSource: EnvSource;
-  effectiveDryRun: boolean;
   allowedByContactAllowlist: boolean;
   targetFields: DeliveryContactOptInField[];
   writeFields: DeliveryContactOptInField[];
   current?: DeliveryContactOptInAttributeState | null;
 }) {
   return {
-    dryRun: params.effectiveDryRun,
+    dryRun: false,
     liveWriteEnabled: envFlagEnabled(
       params.envSource,
       "ACUMATICA_CONTACT_OPT_IN_WRITE_ENABLED"
@@ -294,27 +282,8 @@ export async function processDeliveryContactOptInAttributesJob(
     if (!revisionChecked || !normalized.smsConsent) throw new Error("Aggregate SMS consent requires locked coordination");
   }
   const targetFields = deliveryContactOptInTargetFields(normalized);
-  const effectiveDryRun = normalized.dryRun || envDryRunEnabled(envSource);
   const allowlist = allowedContactId(envSource);
   const allowedByContactAllowlist = !allowlist || normalized.contactId === allowlist;
-
-  if (effectiveDryRun) {
-    return {
-      status: "dry_run",
-      reason: "dry_run",
-      wouldWrite: true,
-      stateReadSkipped: true,
-      ...resultBase({
-        payload: normalized,
-        envSource,
-        effectiveDryRun,
-        allowedByContactAllowlist,
-        targetFields,
-        writeFields: targetFields,
-        current: null,
-      }),
-    };
-  }
 
   if (!envFlagEnabled(envSource, "ACUMATICA_CONTACT_OPT_IN_WRITE_ENABLED")) {
     return {
@@ -325,7 +294,6 @@ export async function processDeliveryContactOptInAttributesJob(
       ...resultBase({
         payload: normalized,
         envSource,
-        effectiveDryRun,
         allowedByContactAllowlist,
         targetFields,
         writeFields: targetFields,
@@ -343,7 +311,6 @@ export async function processDeliveryContactOptInAttributesJob(
       ...resultBase({
         payload: normalized,
         envSource,
-        effectiveDryRun,
         allowedByContactAllowlist,
         targetFields,
         writeFields: targetFields,
@@ -366,7 +333,6 @@ export async function processDeliveryContactOptInAttributesJob(
       ...resultBase({
         payload: normalized,
         envSource,
-        effectiveDryRun,
         allowedByContactAllowlist,
         targetFields,
         writeFields: targetFields,
@@ -383,7 +349,6 @@ export async function processDeliveryContactOptInAttributesJob(
       ...resultBase({
         payload: normalized,
         envSource,
-        effectiveDryRun,
         allowedByContactAllowlist,
         targetFields,
         writeFields: targetFields,
@@ -397,7 +362,7 @@ export async function processDeliveryContactOptInAttributesJob(
       !current.phones?.some(phone => normalizeConsentPhone(phone) === normalized.smsConsent!.phone))) {
     return { status: "failed", reason: "contact_phone_mismatch", wouldWrite: false,
       verification: { verified: false, contactId: current.contactId, phoneMatched: false },
-      ...resultBase({ payload: normalized, envSource, effectiveDryRun, allowedByContactAllowlist,
+      ...resultBase({ payload: normalized, envSource, allowedByContactAllowlist,
         targetFields, writeFields: [], current }) };
   }
   // Historical phones retain ordering state, but only current ERP assignments may block START.
@@ -414,7 +379,6 @@ export async function processDeliveryContactOptInAttributesJob(
       ...resultBase({
         payload: normalized,
         envSource,
-        effectiveDryRun,
         allowedByContactAllowlist,
         targetFields,
         writeFields: targetFields,
@@ -432,7 +396,6 @@ export async function processDeliveryContactOptInAttributesJob(
       ...resultBase({
         payload: normalized,
         envSource,
-        effectiveDryRun,
         allowedByContactAllowlist,
         targetFields,
         writeFields,
@@ -466,7 +429,6 @@ export async function processDeliveryContactOptInAttributesJob(
         ...resultBase({
           payload: normalized,
           envSource,
-          effectiveDryRun,
           allowedByContactAllowlist,
           targetFields,
           writeFields,
@@ -491,7 +453,6 @@ export async function processDeliveryContactOptInAttributesJob(
       ...resultBase({
         payload: normalized,
         envSource,
-        effectiveDryRun,
         allowedByContactAllowlist,
         targetFields,
         writeFields,
@@ -515,7 +476,6 @@ export async function processDeliveryContactOptInAttributesJob(
       ...resultBase({
         payload: normalized,
         envSource,
-        effectiveDryRun,
         allowedByContactAllowlist,
         targetFields,
         writeFields,

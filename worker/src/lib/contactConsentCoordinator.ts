@@ -40,7 +40,8 @@ export async function processLockedContactConsent(
   client: DeliveryContactOptInAttributesAcumaticaClient,
   envSource: Record<string, string | undefined> = process.env
 ) {
-  if (payload.dryRun === false && !smsConsentIsCurrent(payload, state)) {
+  payload = { ...normalizeDeliveryContactOptInAttributesPayload(payload) };
+  if (!smsConsentIsCurrent(payload, state)) {
     if (payload.emailOptIn === false || payload.phoneCallOptIn === false) {
       const remaining = { ...payload };
       delete remaining.smsOptIn;
