@@ -9,7 +9,7 @@ import { jobFailureStatus } from "./lib/jobFailureStatus";
 import { AcumaticaClient, isTransientError } from "./lib/acumaticaClient";
 import { processDeliveryConfirmationAttributesJob } from "./lib/deliveryConfirmationAttributes";
 import { processDeliveryRequestedDateJob } from "./lib/deliveryRequestedDate";
-import { processDeliveryContactOptInAttributesJob } from "./lib/deliveryContactOptInAttributes";
+import { processCoordinatedContactConsent } from "./lib/contactConsentCoordinator";
 import { processDeliveryPrepaymentHoldJob } from "./lib/deliveryPrepaymentHold";
 import { processDeliveryTenDayConfirmationJob } from "./lib/deliveryTenDayConfirmation";
 import { processStockItemCleanupRunJob } from "./lib/stockItemCleanup";
@@ -519,7 +519,7 @@ async function processJob(message: JobMessage): Promise<unknown> {
     }
 
     case "ERP_UPDATE_DELIVERY_CONTACT_OPT_IN_ATTRIBUTES": {
-      return processDeliveryContactOptInAttributesJob(message.payload, acumaticaClient);
+      return processCoordinatedContactConsent(message.jobId, acumaticaClient);
     }
 
     case "ERP_UPDATE_DELIVERY_PREPAYMENT_HOLD": {

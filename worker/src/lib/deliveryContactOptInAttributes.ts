@@ -1,3 +1,5 @@
+import { normalizeConsentPhone, validateSmsConsent, type SmsConsentEvent } from "./smsConsentRevision";
+
 export const DELIVERY_CONTACT_OPT_IN_ATTRIBUTE_JOB_TYPE =
   "ERP_UPDATE_DELIVERY_CONTACT_OPT_IN_ATTRIBUTES" as const;
 
@@ -17,7 +19,10 @@ export type DeliveryContactOptInField = keyof typeof DELIVERY_CONTACT_OPT_IN_ATT
 
 export type DeliveryContactOptInAttributesPayload = {
   contactId: string;
-  smsOptIn?: false;
+  smsOptIn?: boolean;
+  smsConsent?: SmsConsentEvent;
+  smsRevision?: number;
+  blockingPhones?: string[];
   emailOptIn?: false;
   phoneCallOptIn?: false;
   source: string;
@@ -32,6 +37,7 @@ export type DeliveryContactOptInAttributeValueState = {
 
 export type DeliveryContactOptInAttributeState = {
   contactId: string | null;
+  phones?: string[];
   smsOptIn: DeliveryContactOptInAttributeValueState;
   emailOptIn: DeliveryContactOptInAttributeValueState;
   phoneCallOptIn: DeliveryContactOptInAttributeValueState;
@@ -103,7 +109,7 @@ export function deliveryContactOptInTargetFields(
   >
 ): DeliveryContactOptInField[] {
   return (["smsOptIn", "emailOptIn", "phoneCallOptIn"] as const).filter(
-    (field) => payload[field] === false
+    (field) => typeof payload[field] === "boolean"
   );
 }
 
@@ -121,8 +127,13 @@ export function normalizeDeliveryContactOptInAttributesPayload(
     dryRun: booleanValue(payload, "dryRun", true),
   };
 
-  const smsOptIn = optionalFalseValue(payload, "smsOptIn");
-  if (smsOptIn === false) normalized.smsOptIn = false;
+  const smsConsent = validateSmsConsent(payload);
+  if (typeof payload.smsOptIn === "boolean") normalized.smsOptIn = payload.smsOptIn;
+  if (smsConsent) normalized.smsConsent = smsConsent;
+  if (payload.smsRevision !== undefined) {
+    if (!Number.isSafeInteger(payload.smsRevision) || Number(payload.smsRevision) < 0) throw new Error("Invalid smsRevision");
+    normalized.smsRevision = payload.smsRevision as number;
+  }
   const emailOptIn = optionalFalseValue(payload, "emailOptIn");
   if (emailOptIn === false) normalized.emailOptIn = false;
   const phoneCallOptIn = optionalFalseValue(payload, "phoneCallOptIn");
@@ -136,7 +147,7 @@ export function normalizeDeliveryContactOptInAttributesPayload(
 }
 
 export function buildDeliveryContactOptInAttributesAcumaticaPayload(
-  payload: Pick<DeliveryContactOptInAttributesPayload, "contactId">,
+  payload: Pick<DeliveryContactOptInAttributesPayload, "contactId" | "smsOptIn">,
   fields: DeliveryContactOptInField[]
 ) {
   const contactCustom: Record<string, { type: "CustomStringField"; value: string }> = {};
@@ -144,7 +155,7 @@ export function buildDeliveryContactOptInAttributesAcumaticaPayload(
   for (const field of fields) {
     contactCustom[DELIVERY_CONTACT_OPT_IN_ATTRIBUTE_BY_FIELD[field]] = {
       type: "CustomStringField",
-      value: ACUMATICA_CONTACT_OPT_OUT_VALUE,
+      value: field === "smsOptIn" && payload.smsOptIn === true ? "Opt-In" : ACUMATICA_CONTACT_OPT_OUT_VALUE,
     };
   }
 
@@ -156,9 +167,9 @@ export function buildDeliveryContactOptInAttributesAcumaticaPayload(
   };
 }
 
-function intendedValues(fields: DeliveryContactOptInField[]) {
+function intendedValues(fields: DeliveryContactOptInField[], payload: DeliveryContactOptInAttributesPayload) {
   return Object.fromEntries(
-    fields.map((field) => [DELIVERY_CONTACT_OPT_IN_ATTRIBUTE_PATH_BY_FIELD[field], false])
+    fields.map((field) => [DELIVERY_CONTACT_OPT_IN_ATTRIBUTE_PATH_BY_FIELD[field], payload[field] ?? false])
   );
 }
 
@@ -231,12 +242,15 @@ function resultBase(params: {
     allowedByContactAllowlist: params.allowedByContactAllowlist,
     contactId: params.payload.contactId,
     source: params.payload.source,
+    smsConsent: params.payload.smsConsent ?? null,
+    smsRevision: params.payload.smsRevision ?? null,
+    blockingPhones: params.payload.blockingPhones ?? [],
     optOutReason: params.payload.reason,
     targetFields: params.targetFields.map(
       (field) => DELIVERY_CONTACT_OPT_IN_ATTRIBUTE_PATH_BY_FIELD[field]
     ),
     currentValues: currentValues(params.current ?? null),
-    intendedValues: intendedValues(params.targetFields),
+    intendedValues: intendedValues(params.targetFields, params.payload),
     acumaticaPayload: buildDeliveryContactOptInAttributesAcumaticaPayload(
       params.payload,
       params.writeFields
@@ -253,24 +267,32 @@ function allTargetFieldsExposed(
 
 function fieldsNeedingWrite(
   state: DeliveryContactOptInAttributeState,
-  fields: DeliveryContactOptInField[]
+  fields: DeliveryContactOptInField[],
+  payload: DeliveryContactOptInAttributesPayload
 ) {
-  return fields.filter((field) => state[field].value !== false);
+  return fields.filter((field) => state[field].value !== payload[field]);
 }
 
-function allTargetFieldsFalse(
+function allTargetFieldsCurrent(
   state: DeliveryContactOptInAttributeState | null,
-  fields: DeliveryContactOptInField[]
+  fields: DeliveryContactOptInField[],
+  payload: DeliveryContactOptInAttributesPayload
 ) {
-  return Boolean(state && fields.every((field) => state[field].value === false));
+  return Boolean(state && state.contactId === payload.contactId && fields.every((field) => state[field].exposed && state[field].value === payload[field]) &&
+    (!payload.smsConsent || state.phones?.some(phone => normalizeConsentPhone(phone) === payload.smsConsent!.phone)));
 }
 
 export async function processDeliveryContactOptInAttributesJob(
   payload: Record<string, unknown> | undefined,
   acumaticaClient: DeliveryContactOptInAttributesAcumaticaClient,
-  envSource: EnvSource = process.env
+  envSource: EnvSource = process.env,
+  revisionChecked = false,
+  optOutPhones?: readonly string[]
 ) {
   const normalized = normalizeDeliveryContactOptInAttributesPayload(payload);
+  if (optOutPhones !== undefined) {
+    if (!revisionChecked || !normalized.smsConsent) throw new Error("Aggregate SMS consent requires locked coordination");
+  }
   const targetFields = deliveryContactOptInTargetFields(normalized);
   const effectiveDryRun = normalized.dryRun || envDryRunEnabled(envSource);
   const allowlist = allowedContactId(envSource);
@@ -330,6 +352,8 @@ export async function processDeliveryContactOptInAttributesJob(
     };
   }
 
+  if (normalized.smsConsent && !revisionChecked) throw new Error("SMS consent requires locked revision coordination");
+
   const states = await acumaticaClient.fetchDeliveryContactOptInAttributeStates(
     normalized.contactId
   );
@@ -369,6 +393,19 @@ export async function processDeliveryContactOptInAttributesJob(
   }
 
   const current = states[0];
+  if (current.contactId !== normalized.contactId || (normalized.smsConsent &&
+      !current.phones?.some(phone => normalizeConsentPhone(phone) === normalized.smsConsent!.phone))) {
+    return { status: "failed", reason: "contact_phone_mismatch", wouldWrite: false,
+      verification: { verified: false, contactId: current.contactId, phoneMatched: false },
+      ...resultBase({ payload: normalized, envSource, effectiveDryRun, allowedByContactAllowlist,
+        targetFields, writeFields: [], current }) };
+  }
+  // Historical phones retain ordering state, but only current ERP assignments may block START.
+  if (normalized.smsOptIn === true && optOutPhones) {
+    const assigned = new Set(current.phones?.map(normalizeConsentPhone));
+    normalized.blockingPhones = optOutPhones.filter(phone => assigned.has(phone));
+    if (normalized.blockingPhones.length > 0) normalized.smsOptIn = false;
+  }
   if (!allTargetFieldsExposed(current, targetFields)) {
     return {
       status: "failed",
@@ -386,11 +423,11 @@ export async function processDeliveryContactOptInAttributesJob(
     };
   }
 
-  const writeFields = fieldsNeedingWrite(current, targetFields);
+  const writeFields = fieldsNeedingWrite(current, targetFields, normalized);
   if (writeFields.length === 0) {
     return {
-      status: "already_false",
-      reason: "contact_opt_in_fields_already_false",
+      status: normalized.smsOptIn === true ? "already_current" : "already_false",
+      reason: normalized.smsOptIn === true ? "contact_opt_in_fields_already_current" : "contact_opt_in_fields_already_false",
       wouldWrite: false,
       ...resultBase({
         payload: normalized,
@@ -402,6 +439,7 @@ export async function processDeliveryContactOptInAttributesJob(
         current,
       }),
       verification: {
+        verified: true,
         before: currentValues(current),
         after: currentValues(current),
       },
@@ -420,7 +458,7 @@ export async function processDeliveryContactOptInAttributesJob(
     );
     const after = verificationStates.length === 1 ? verificationStates[0] : null;
 
-    if (!allTargetFieldsFalse(after, targetFields)) {
+    if (!allTargetFieldsCurrent(after, targetFields, normalized)) {
       return {
         status: "failed",
         reason: "verification_failed",
@@ -439,6 +477,7 @@ export async function processDeliveryContactOptInAttributesJob(
           body: responseSummary(putResult.body),
         },
         verification: {
+          verified: false,
           before: currentValues(current),
           after: currentValues(after),
         },
@@ -447,7 +486,7 @@ export async function processDeliveryContactOptInAttributesJob(
 
     return {
       status: "written",
-      reason: "contact_opt_in_fields_written_false",
+      reason: "contact_opt_in_fields_written",
       wouldWrite: true,
       ...resultBase({
         payload: normalized,
@@ -463,6 +502,7 @@ export async function processDeliveryContactOptInAttributesJob(
         body: responseSummary(putResult.body),
       },
       verification: {
+        verified: true,
         before: currentValues(current),
         after: currentValues(after),
       },
@@ -482,6 +522,7 @@ export async function processDeliveryContactOptInAttributesJob(
         current,
       }),
       errorMessage: cleanErrorMessage(error),
+      verification: { verified: false, before: currentValues(current), after: null },
     };
   }
 }

@@ -1784,6 +1784,7 @@ export class AcumaticaClient {
   async fetchDeliveryContactOptInAttributeStates(contactId: string): Promise<
     Array<{
       contactId: string | null;
+      phones: string[];
       smsOptIn: { exposed: boolean; value: boolean | null };
       emailOptIn: { exposed: boolean; value: boolean | null };
       phoneCallOptIn: { exposed: boolean; value: boolean | null };
@@ -1796,6 +1797,7 @@ export class AcumaticaClient {
 
     return rows.map((row) => ({
       contactId: getAcumaticaFieldValue(row, "ContactID"),
+      phones: ["Phone1", "Phone2", "Phone3"].map(key => getAcumaticaFieldValue(row, key)).filter((phone): phone is string => Boolean(phone)),
       smsOptIn: readCustomContactBooleanAttribute(row, "AttributeCONTEXT"),
       emailOptIn: readCustomContactBooleanAttribute(row, "AttributeCONEMAIL"),
       phoneCallOptIn: readCustomContactBooleanAttribute(row, "AttributeCONPHONE"),

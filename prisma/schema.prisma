@@ -100,6 +100,15 @@ model Job {
   @@map("jobs")
 }
 
+model ContactSmsConsentState {
+  contactId String   @id
+  revision  Int
+  state     Json
+  updatedAt DateTime @updatedAt
+
+  @@map("contact_sms_consent_states")
+}
+
 model IdempotencyKey {
   vendorId  String
   key       String

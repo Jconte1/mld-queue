@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { Prisma } from "../../../prisma/generated/client";
 import { log } from "@/lib/logger";
 import { prisma } from "@/lib/prisma";
@@ -6,6 +7,9 @@ import { env } from "@/lib/env";
 import { getQueueSender } from "@/lib/serviceBus";
 import { isStockItemNotFoundResult, jobForPolling } from "@/lib/stockItemLookupOutcome";
 import type { EnqueueInput, JobMessage, VendorId } from "@/lib/types";
+import { advanceSmsConsent, smsConsentActionJobId, smsConsentLockKey,
+  validateSmsConsent, type SmsConsentRevision } from "../../../worker/src/lib/smsConsentRevision";
+export { validateSmsConsent } from "../../../worker/src/lib/smsConsentRevision";
 
 const VENDOR_ID: VendorId = "specbooks";
 const DEFAULT_STOCK_ITEM_DEDUPE_WINDOW_MS = 2 * 60 * 1000;
@@ -109,6 +113,51 @@ export async function enqueueJob(input: EnqueueInput): Promise<{ jobId: string }
   }
 
   return { jobId };
+}
+
+export async function enqueueContactConsent(input: EnqueueInput) {
+  const payload = { ...input.payload };
+  const contactId = String(payload.contactId);
+  const event = validateSmsConsent(payload);
+  if (event) payload.smsConsent = event;
+  const dryRun = payload.dryRun !== false;
+  const jobId = event && !dryRun ? smsConsentActionJobId(contactId, event.actionId) : randomUUID();
+  const vendorId = input.vendorId ?? VENDOR_ID;
+  const saved = await prisma.$transaction(async tx => {
+    await tx.$executeRaw`SET LOCAL lock_timeout = '10s'`;
+    await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${smsConsentLockKey(contactId)}, 0))::text`;
+    const existing = await tx.job.findUnique({ where: { id: jobId } });
+    if (existing) {
+      const old = existing.payload as Record<string, unknown>;
+      for (const key of ["contactId", "smsOptIn", "emailOptIn", "phoneCallOptIn", "source", "reason", "smsConsent"]) {
+        if (!isDeepStrictEqual(old[key], payload[key])) throw new Error("SMS actionId payload conflict");
+      }
+      return { job: existing, reused: true };
+    }
+    if (event && !dryRun) {
+      const rows = await tx.$queryRaw<Array<{ state: SmsConsentRevision }>>`
+        SELECT state FROM contact_sms_consent_states WHERE "contactId" = ${contactId}`;
+      const next = advanceSmsConsent(rows[0]?.state ?? null, event, payload.smsOptIn as boolean);
+      payload.smsRevision = next.superseded ? 0 : next.state.revision;
+      if (!next.superseded) {
+        await tx.$executeRaw`INSERT INTO contact_sms_consent_states ("contactId", revision, state, "updatedAt")
+          VALUES (${contactId}, ${next.state.revision}, ${JSON.stringify(next.state)}::jsonb, CURRENT_TIMESTAMP)
+          ON CONFLICT ("contactId") DO UPDATE SET revision = EXCLUDED.revision,
+          state = EXCLUDED.state, "updatedAt" = CURRENT_TIMESTAMP`;
+      }
+    }
+    const job = await tx.job.create({ data: { id: jobId, vendorId, type: input.type,
+      status: "queued", entityKey: contactId, payload: toInputJsonValue(payload) } });
+    return { job, reused: false };
+  }, { maxWait: 10000, timeout: 30000 });
+  // Commit desired state and job before sending. Retrying an action republishes a queued job.
+  if (saved.job.status === "queued") {
+    await sendQueueMessage({ jobId, vendorId, type: input.type,
+      payload: saved.job.payload as Record<string, unknown>, requestedAt: new Date().toISOString() },
+      input.queueName ?? env.queueName);
+  }
+  return { jobId, reused: saved.reused, smsRevision: (saved.job.payload as Record<string, unknown>).smsRevision ?? null,
+    status: saved.job.status, result: saved.job.result };
 }
 
 export async function findRecentReusableStockItemJob(
