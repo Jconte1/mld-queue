@@ -5,6 +5,18 @@ import { processSafeOpportunityCreate, type OpportunityWriter } from "./createOp
 export async function processQueuedOpportunityCreate(
   payload: Record<string, unknown>, writer: OpportunityWriter, client: PrismaClient, jobId: string, vendorId: string
 ): Promise<unknown> {
+  const subject = (payload.Subject as { value?: unknown } | undefined)?.value;
+  const account = (payload.BusinessAccount as { value?: unknown } | undefined)?.value;
+  let context: { earliestSubmissionAt: Date } | undefined;
+  if (typeof subject === "string" && typeof account === "string") {
+    // Include older failures and changed payloads for this project, not only this job.
+    const rows = await client.$queryRaw<{ earliest: Date | null }[]>`
+      SELECT MIN("createdAt") AS earliest FROM jobs
+      WHERE "vendorId" = ${vendorId} AND type::text = 'CREATE_OPPORTUNITY'
+        AND btrim(payload->'Subject'->>'value') = ${subject.trim()}
+        AND payload->'BusinessAccount'->>'value' = ${account}`;
+    if (rows[0]?.earliest instanceof Date) context = { earliestSubmissionAt: rows[0].earliest };
+  }
   let possibleWrite = false;
   return processSafeOpportunityCreate(payload, {
     findOpportunityCreateCandidates: input => writer.findOpportunityCreateCandidates(input),
@@ -22,5 +34,5 @@ export async function processQueuedOpportunityCreate(
       possibleWrite = true;
       return writer.createOpportunity(input);
     }
-  }, jobId, () => possibleWrite);
+  }, jobId, () => possibleWrite, context);
 }

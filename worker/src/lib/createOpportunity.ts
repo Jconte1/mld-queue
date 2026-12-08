@@ -27,7 +27,22 @@ function matches(expected: unknown, actual: unknown, field = ""): boolean {
       typeof x === "string" && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$/.test(x.trim()) && Number.isFinite(Number(x));
     return numeric(expected) && numeric(actual) && Number(expected) === Number(actual);
   }
+  if (field === "Subject" && typeof expected === "string" && typeof actual === "string") {
+    return expected.trim() === actual.trim();
+  }
   return expected === actual;
+}
+
+export type OpportunityCreateContext = { earliestSubmissionAt: Date };
+
+function isDistinctHistoricalQuote(payload: Row, row: Row, context?: OpportunityCreateContext): boolean {
+  const modified = value(row, "LastModifiedDateTime");
+  if (!context || typeof modified !== "string" || !/(?:Z|[+-]\d{2}:\d{2})$/.test(modified)) return false;
+  const modifiedAt = Date.parse(modified);
+  return Number.isFinite(modifiedAt) && modifiedAt < context.earliestSubmissionAt.getTime() &&
+    typeof row.id === "string" && Boolean(value(row, "OpportunityID")) &&
+    Array.isArray(payload.Products) && payload.Products.length > 0 &&
+    Array.isArray(row.Products) && row.Products.length > 0 && !matches(payload.Products, row.Products);
 }
 
 export function opportunityMatchesPayload(payload: Row, row: Row): boolean {
@@ -49,7 +64,8 @@ export class OpportunityCreateUncertainError extends Error {
 }
 
 export async function processSafeOpportunityCreate(
-  payload: Row, writer: OpportunityWriter, jobId?: string, mayHaveWritten: () => boolean = () => true
+  payload: Row, writer: OpportunityWriter, jobId?: string, mayHaveWritten: () => boolean = () => true,
+  context?: OpportunityCreateContext
 ): Promise<unknown> {
   const searchable = typeof value(payload, "Subject") === "string" && typeof value(payload, "BusinessAccount") === "string";
   const before = searchable ? await writer.findOpportunityCreateCandidates(payload) : [];
@@ -59,9 +75,15 @@ export async function processSafeOpportunityCreate(
     log("info", "opportunity_create_existing_verified", { jobId, opportunityId: value(existing[0], "OpportunityID") });
     return existing[0];
   }
+  const uncertain = before.filter(row => !isDistinctHistoricalQuote(payload, row, context));
+  if (uncertain.length) {
+    throw new OpportunityCreateUncertainError(jobId, uncertain,
+      "An existing customer/project record cannot be verified as either a complete match or a distinct historical quote");
+  }
   if (before.length) {
-    throw new OpportunityCreateUncertainError(jobId, before,
-      "The same customer and subject already exist but a complete payload match could not be verified");
+    log("info", "opportunity_create_historical_quotes_excluded", { jobId,
+      candidateOpportunityIds: before.map(row => value(row, "OpportunityID")),
+      earliestSubmissionAt: context!.earliestSubmissionAt.toISOString() });
   }
   const baselineIds = new Set(before.map(row => row.id));
   try {

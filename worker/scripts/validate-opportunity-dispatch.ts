@@ -6,7 +6,7 @@ import { OpportunityCreateUncertainError } from "../src/lib/createOpportunity";
 async function main() {
   const payload = { Subject: { value: "Synthetic" }, BusinessAccount: { value: "BA-TEST" }, Products: [] };
   const reservations = new Set<string>();
-  const db = { idempotencyKey: { create: async ({ data }: any) => {
+  const db = { $queryRaw: async () => [{ earliest: new Date("2026-12-08T18:19:07.324Z") }], idempotencyKey: { create: async ({ data }: any) => {
     if (reservations.has(data.key)) throw Object.assign(new Error("Already dispatched"), { code: "P2002" });
     reservations.add(data.key); return data;
   } } } as unknown as PrismaClient;

@@ -971,7 +971,7 @@ export class AcumaticaClient {
   }
 
   async findOpportunityCreateCandidates(payload: Record<string, unknown>): Promise<Record<string, unknown>[]> {
-    const subject = getAcumaticaFieldValue(payload, "Subject");
+    const subject = getAcumaticaFieldValue(payload, "Subject")?.trim();
     const account = getAcumaticaFieldValue(payload, "BusinessAccount");
     if (!subject || !account) return [];
     const base = `${this.entityBase}/${env.acumaticaOpportunityEntity}`;
@@ -986,7 +986,7 @@ export class AcumaticaClient {
       if (!header || typeof header.id !== "string") throw new Error("Opportunity candidate has no immutable ID");
       const params = new URLSearchParams({ "$expand": "Products,Address" });
       const row = await this.request<Record<string, unknown>>(`${base}/${encodeURIComponent(header.id)}?${params}`, { method: "GET" }, 15000);
-      if (!row || row.id !== header.id || getAcumaticaFieldValue(row, "Subject") !== subject ||
+      if (!row || row.id !== header.id || getAcumaticaFieldValue(row, "Subject")?.trim() !== subject ||
           getAcumaticaFieldValue(row, "BusinessAccount") !== account) throw new Error("Opportunity candidate identity mismatch");
       rows.push(row);
     }

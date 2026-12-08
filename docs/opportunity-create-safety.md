@@ -34,9 +34,15 @@ are still detected. A deliberate identical new opportunity needs operator review
 and an explicit business identity decision, not a random field or retry key.
 
 Before a new PUT, the worker reads opportunities with the same customer and subject.
-Exactly one complete match can be returned without writing. Multiple matches or
-existing records that cannot be completely matched require manual review. That
-includes reusing a project name for an intentionally different quote.
+Surrounding subject whitespace is ignored during lookup and comparison, never changed
+in the submitted payload. Exactly one complete match can be returned without writing.
+An existing quote with different, nonempty product lines can be excluded only when its
+explicitly timezone-qualified LastModifiedDateTime predates the earliest queued
+submission for that customer/project (including failures and changed payloads).
+Its immutable ID becomes part of the pre-write baseline and cannot be attributed to
+the new PUT during reconciliation. Missing or recent timestamps, empty lines, and
+same-line metadata mismatches still require manual review. This is evidence of an
+older quote, not a timeout expiry or permission to replay a previous dispatch.
 
 After a timeout, network failure, malformed success response, or server error, the
 worker performs one bounded read-only reconciliation. It only recovers automatically
