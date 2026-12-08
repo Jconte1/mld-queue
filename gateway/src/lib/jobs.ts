@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { claimOpportunityCreate } from "./opportunityCreateIdentity";
 import { isDeepStrictEqual } from "node:util";
 import { Prisma } from "../../../prisma/generated/client";
 import { log } from "@/lib/logger";
@@ -201,6 +202,20 @@ export async function findRecentReusableStockItemJob(
   });
 
   return { jobId: match.id };
+}
+
+export async function enqueueSafeOpportunityCreate(
+  payload: Record<string, unknown>, suppliedKey?: string | null
+): Promise<{ jobId: string; reused: boolean }> {
+  const claim = await claimOpportunityCreate(prisma, payload, suppliedKey);
+  if (claim.reused) {
+    log("info", "gateway_opportunity_create_reused", { jobId: claim.jobId, automaticDuplicateProtection: true });
+    return claim;
+  }
+  // Preserve identity on an unconfirmed enqueue; a retry must not mint another job.
+  await sendQueueMessage({ jobId: claim.jobId, vendorId: VENDOR_ID, type: "CREATE_OPPORTUNITY",
+    payload, ...(suppliedKey ? { idempotencyKey: suppliedKey } : {}), requestedAt: new Date().toISOString() }, env.queueName);
+  return claim;
 }
 
 export async function enqueueCreateWithIdempotency(payload: Record<string, unknown>, idempotencyKey: string): Promise<{ jobId: string; reused: boolean }> {

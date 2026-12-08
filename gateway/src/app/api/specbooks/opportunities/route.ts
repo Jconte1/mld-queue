@@ -3,8 +3,8 @@ import { withSpecbooksRequest, traceStage, tracePayload, traceRequestError } fro
 import { assertSpecbooksApiKey } from "@/lib/auth";
 import { env } from "@/lib/env";
 import { assertRouteWithinRateLimit } from "@/lib/rateLimit";
-import { enqueueCreateWithIdempotency, enqueueJob } from "@/lib/jobs";
-import { log } from "@/lib/logger";
+import { enqueueSafeOpportunityCreate } from "@/lib/jobs";
+import { OpportunityCreateConflictError } from "@/lib/opportunityCreateIdentity";
 import {
   createOpportunitySchema,
   parseJsonBodyWithLimit,
@@ -27,28 +27,14 @@ async function createOpportunity(req: Request) {
     await assertRouteWithinRateLimit("specbooks", "CREATE_OPPORTUNITY");
     traceStage("enqueue");
 
-    let jobId: string;
-    if (idempotencyKey) {
-      ({ jobId } = await enqueueCreateWithIdempotency(
-        parsed as Record<string, unknown>,
-        idempotencyKey
-      ));
-    } else {
-      ({ jobId } = await enqueueJob({
-        type: "CREATE_OPPORTUNITY",
-        payload: parsed as Record<string, unknown>,
-        routeKey: "CREATE_OPPORTUNITY",
-      }));
-      log("info", "gateway_idempotency_not_provided", {
-        endpoint: "CREATE_OPPORTUNITY",
-        mode: "non_idempotent",
-        jobId,
-      });
-    }
+    const { jobId } = await enqueueSafeOpportunityCreate(parsed as Record<string, unknown>, idempotencyKey);
 
     return NextResponse.json({ jobId }, { status: 202 });
   } catch (error) {
     traceRequestError(error);
+    if (error instanceof OpportunityCreateConflictError) {
+      return NextResponse.json({ error: error.message }, { status: 409 });
+    }
     if (error instanceof Response) {
       return error;
     }

@@ -560,34 +560,46 @@ export class AcumaticaClient {
     return this.storeTokenResponse(passwordAttempt.data);
   }
 
-  private async request<T>(path: string, init: RequestInit): Promise<T> {
+  private async request<T>(path: string, init: RequestInit, timeoutMs = env.acumaticaRequestTimeoutMs): Promise<T> {
     const token = await this.getToken();
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), env.acumaticaRequestTimeoutMs);
-    const response = await fetch(path, {
-      ...init,
-      signal: controller.signal,
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        Authorization: `Bearer ${token}`,
-        ...(init.headers ?? {})
-      }
-    }).finally(() => clearTimeout(timeout));
-
-    if (!response.ok) {
-      const body = await response.text();
-      const err = new Error(`Acumatica request failed: ${response.status} ${response.statusText} ${body}`);
-      (err as Error & { status?: number }).status = response.status;
-      throw err;
-    }
-
-    const raw = await response.text();
-    if (!raw.trim()) return null as T;
+    const requestStartedAt = Date.now();
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
-      return JSON.parse(raw) as T;
-    } catch {
-      return raw as T;
+      const response = await fetch(path, {
+        ...init,
+        signal: controller.signal,
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${token}`,
+          ...(init.headers ?? {})
+        }
+      });
+
+      if (!response.ok) {
+        const body = await response.text();
+        const err = new Error(`Acumatica request failed: ${response.status} ${response.statusText} ${body}`);
+        (err as Error & { status?: number }).status = response.status;
+        throw err;
+      }
+
+      const raw = await response.text();
+      if (!raw.trim()) return null as T;
+      try {
+        return JSON.parse(raw) as T;
+      } catch {
+        return raw as T;
+      }
+    } catch (error) {
+      if (controller.signal.aborted && error instanceof Error) {
+        Object.assign(error, { responseBody: { operation: init.method ?? "GET", endpoint: new URL(path).pathname,
+          timeoutMs, elapsedMs: Date.now() - requestStartedAt, abortReason: "request_timeout" } });
+      }
+      throw error;
+    } finally {
+      // Keep the deadline active until the response body is fully consumed.
+      clearTimeout(timeout);
     }
   }
 
@@ -956,6 +968,29 @@ export class AcumaticaClient {
     }
 
     throw new Error(`Acumatica ${entity} query exceeded the ${maxRows}-row safety limit`);
+  }
+
+  async findOpportunityCreateCandidates(payload: Record<string, unknown>): Promise<Record<string, unknown>[]> {
+    const subject = getAcumaticaFieldValue(payload, "Subject");
+    const account = getAcumaticaFieldValue(payload, "BusinessAccount");
+    if (!subject || !account) return [];
+    const base = `${this.entityBase}/${env.acumaticaOpportunityEntity}`;
+    const query = new URLSearchParams({
+      "$filter": `Subject eq '${quoteForOData(subject)}' and BusinessAccount eq '${quoteForOData(account)}'`,
+      "$select": "OpportunityID,Subject,BusinessAccount", "$top": "3"
+    });
+    const headers = await this.request<unknown>(`${base}?${query}`, { method: "GET" }, 15000);
+    if (!Array.isArray(headers) || headers.length > 2) throw new Error("Opportunity candidates require manual review");
+    const rows: Record<string, unknown>[] = [];
+    for (const header of headers) {
+      if (!header || typeof header.id !== "string") throw new Error("Opportunity candidate has no immutable ID");
+      const params = new URLSearchParams({ "$expand": "Products,Address" });
+      const row = await this.request<Record<string, unknown>>(`${base}/${encodeURIComponent(header.id)}?${params}`, { method: "GET" }, 15000);
+      if (!row || row.id !== header.id || getAcumaticaFieldValue(row, "Subject") !== subject ||
+          getAcumaticaFieldValue(row, "BusinessAccount") !== account) throw new Error("Opportunity candidate identity mismatch");
+      rows.push(row);
+    }
+    return rows;
   }
 
   async createOpportunity(payload: Record<string, unknown>): Promise<unknown> {

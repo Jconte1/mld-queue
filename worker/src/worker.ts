@@ -14,6 +14,8 @@ import { processDeliveryPrepaymentHoldJob } from "./lib/deliveryPrepaymentHold";
 import { processDeliveryTenDayConfirmationJob } from "./lib/deliveryTenDayConfirmation";
 import { processStockItemCleanupRunJob } from "./lib/stockItemCleanup";
 import { processCreateStockItemJob } from "./lib/createStockItem";
+import { OpportunityCreateUncertainError } from "./lib/createOpportunity";
+import { processQueuedOpportunityCreate } from "./lib/opportunityCreateDispatch";
 import { syncActiveVendors } from "./lib/vendorSync";
 import { processCustomerStateCorrectionJob } from "./lib/customerStateCorrection";
 import {
@@ -48,9 +50,9 @@ function toPrismaJsonValue(value: unknown): Prisma.InputJsonValue | Prisma.JsonN
   return value as Prisma.InputJsonValue;
 }
 
-async function markProcessing(jobId: string) {
+async function markProcessing(jobId: string, jobType?: string) {
   const transition = await prisma.job.updateMany({
-    where: { id: jobId, status: { not: "resolved" } },
+    where: { id: jobId, status: jobType === "CREATE_OPPORTUNITY" ? { notIn: ["resolved", "succeeded"] } : { not: "resolved" } },
     data: {
       status: "processing"
     }
@@ -92,6 +94,14 @@ async function markFailure(jobId: string, error: unknown, metadata: Record<strin
     }
   }
 
+  if (jobType === "CREATE_OPPORTUNITY") {
+    await prisma.job.updateMany({
+      where: { id: jobId, status: { notIn: ["succeeded", "resolved"] } },
+      data: { status: jobFailureStatus(jobType, error), error: message.slice(0, MAX_STORED_ERROR_CHARS),
+        result: toPrismaJsonValue(failureDetails) }
+    });
+    return;
+  }
   await prisma.job.update({
     where: { id: jobId },
     data: {
@@ -382,7 +392,7 @@ async function processJob(message: JobMessage): Promise<unknown> {
 
     case "CREATE_OPPORTUNITY":
       if (!message.payload) throw new Error("payload is required");
-      return acumaticaClient.createOpportunity(message.payload);
+      return processQueuedOpportunityCreate(message.payload, acumaticaClient, prisma, message.jobId, message.vendorId);
 
     case "CREATE_STOCK_ITEM":
       if (!message.payload) throw new Error("payload is required");
@@ -620,7 +630,7 @@ async function handleMessage(received: ServiceBusReceivedMessage): Promise<void>
     deliveryCount: received.deliveryCount ?? null
   });
 
-  if (!(await markProcessing(message.jobId))) {
+  if (!(await markProcessing(message.jobId, message.type))) {
     await receiver.completeMessage(received);
     log("info", "job_skipped_resolved", {
       jobId: message.jobId,
@@ -691,7 +701,15 @@ async function handleMessage(received: ServiceBusReceivedMessage): Promise<void>
       ...(verifySummary ? { verifySummary } : {})
     });
   } catch (error) {
-    const transient = isTransientError(error);
+    if (message.type === "CREATE_OPPORTUNITY") {
+      const saved = await prisma.job.findUnique({ where: { id: message.jobId }, select: { status: true } });
+      if (saved && ["succeeded", "resolved"].includes(saved.status)) {
+        await receiver.completeMessage(received);
+        log("warn", "opportunity_terminal_result_preserved", { jobId: message.jobId });
+        return;
+      }
+    }
+    const transient = !(error instanceof OpportunityCreateUncertainError) && isTransientError(error);
     const retryDecision = jobRetryDecision(transient, message.type,
       received.deliveryCount ?? 0, env.maxJobAttempts);
     const allowRetry = retryDecision.retry;
