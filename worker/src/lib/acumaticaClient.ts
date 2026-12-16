@@ -1,4 +1,5 @@
 import { env } from "./env";
+import { writeAndVerifyThankYou } from "./thankYouWriteback";
 import { log } from "./logger";
 import { DELIVERY_CONTACT_OPT_IN_CUSTOM_FIELDS, CURRENT_DELIVERY_CONTACT_OPT_IN_CUSTOM_FIELDS,
   normalizeDeliveryContactOptInRow, deliveryContactOptInWritePayload } from "./deliveryContactOptInFields";
@@ -1992,7 +1993,7 @@ export class AcumaticaClient {
   async fetchThankYouReportRows(): Promise<Record<string, unknown>[]> {
     const url =
       process.env.ACUMATICA_THANK_YOU_ODATA_URL?.trim() ||
-      "https://acumatica.mld.com/OData/MLD/Thank%20You%20Notifications";
+      "https://acumatica.mld.com/OData/MLD/Initial%20Auto%20Order%20Summary";
     const authHeader = `Basic ${Buffer.from(`${env.acumaticaUsername}:${env.acumaticaPassword}`).toString("base64")}`;
 
     const response = await fetch(url, {
@@ -2022,45 +2023,7 @@ export class AcumaticaClient {
     const endpointVersion =
       process.env.ACUMATICA_THANK_YOU_WRITE_ENDPOINT_VERSION?.trim() ||
       env.acumaticaEndpointVersion;
-    const url = `${env.acumaticaBaseUrl}/entity/${endpointName}/${endpointVersion}/SalesOrder`;
-
-    const payload: Record<string, unknown> = {
-      OrderNbr: { value: orderNbr },
-      custom: {
-        Document: {
-          AttributeTHANKYOU: { type: "CustomBooleanField", value: true },
-        },
-      },
-    };
-    if (orderType) {
-      payload.OrderType = { value: orderType };
-    }
-
-    const response = await fetch(url, {
-      method: "PUT",
-      headers: {
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify(payload),
-      cache: "no-store",
-    });
-
-    const text = await response.text();
-    if (!response.ok) {
-      const err = new Error(
-        `Thank-you mark-sent failed: ${response.status} ${response.statusText} ${text}`
-      );
-      (err as Error & { status?: number }).status = response.status;
-      throw err;
-    }
-
-    try {
-      return (text ? JSON.parse(text) : {}) as Record<string, unknown>;
-    } catch {
-      return {};
-    }
+    return writeAndVerifyThankYou({ baseUrl: env.acumaticaBaseUrl, endpointName, endpointVersion, token }, orderNbr, orderType, fetch);
   }
 
   async fetchOrderSummariesRows(
