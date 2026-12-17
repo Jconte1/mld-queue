@@ -458,6 +458,23 @@ export function normalizeStockItemPayloadForRequestedId(
 }
 
 export class AcumaticaClient {
+  async fetchDeliveryOrderNote(orderNumber: string, orderType: string) {
+    const query = new URLSearchParams({ $filter:`OrderNbr eq ${odataString(orderNumber)} and OrderType eq ${odataString(orderType)}`,
+      $select:"OrderType,OrderNbr,NoteID" });
+    const rows = toRows(await this.request<unknown>(`${this.deliverySalesOrderEntityBase}/SalesOrder?${query}`,{method:"GET"}));
+    if (rows.length !== 1) throw new Error("Order note lookup did not match one order");
+    const row = rows[0];
+    const unwrap = (raw: unknown) => raw && typeof raw === "object" && "value" in raw ? raw.value : raw;
+    if (!Object.prototype.hasOwnProperty.call(row,"note")) throw new Error("Order note field not exposed");
+    const note = unwrap(row.note);
+    if (note !== null && note !== undefined && typeof note !== "string") throw new Error("Invalid order note field");
+    return { id:String(row.id ?? ""),orderType:String(unwrap(row.OrderType) ?? ""),orderNumber:String(unwrap(row.OrderNbr) ?? ""),note:typeof note === "string" ? note : "" };
+  }
+
+  async putDeliveryOrderNote(payload: Record<string, unknown>) {
+    return this.request<unknown>(`${this.deliverySalesOrderEntityBase}/SalesOrder`,{ method:"PUT",body:JSON.stringify(payload) });
+  }
+
   private accessToken: string | null = null;
   private refreshToken: string | null = null;
   private tokenExpiry: number | null = null;

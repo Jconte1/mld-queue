@@ -12,6 +12,7 @@ import { processDeliveryRequestedDateJob } from "./lib/deliveryRequestedDate";
 import { processCoordinatedContactConsent } from "./lib/contactConsentCoordinator";
 import { processDeliveryPrepaymentHoldJob } from "./lib/deliveryPrepaymentHold";
 import { processDeliveryTenDayConfirmationJob } from "./lib/deliveryTenDayConfirmation";
+import { normalizeDeliveryOrderNote, processDeliveryOrderNoteJob } from "./lib/deliveryOrderNote";
 import { processStockItemCleanupRunJob } from "./lib/stockItemCleanup";
 import { processCreateStockItemJob } from "./lib/createStockItem";
 import { OpportunityCreateUncertainError } from "./lib/createOpportunity";
@@ -522,6 +523,14 @@ async function processJob(message: JobMessage): Promise<unknown> {
 
     case "ERP_UPDATE_DELIVERY_CONFIRMATION_ATTRIBUTES": {
       return processDeliveryConfirmationAttributesJob(message.payload, acumaticaClient);
+    }
+
+    case "ERP_APPEND_DELIVERY_ORDER_NOTE": {
+      const payload = normalizeDeliveryOrderNote(message.payload);
+      return prisma.$transaction(async tx => {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${`delivery-note:${payload.orderType}:${payload.orderNumber}`}, 0))::text`;
+        return processDeliveryOrderNoteJob(message.payload, acumaticaClient);
+      }, { maxWait: 10000, timeout: 120000 });
     }
 
     case "ERP_UPDATE_DELIVERY_REQUESTED_DATE": {

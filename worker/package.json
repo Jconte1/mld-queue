@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "validate:delivery-order-notes": "tsx scripts/validate-delivery-order-notes.ts",
     "correct:customer-states": "tsx scripts/correct-customer-states.ts",
     "validate:customer-state-correction": "tsx scripts/validate-customer-state-correction.ts",
     "dev": "tsx watch src/index.ts",

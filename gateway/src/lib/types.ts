@@ -1,6 +1,7 @@
 export type VendorId = "specbooks" | "service_fusion";
 
 export type JobType =
+  | "ERP_APPEND_DELIVERY_ORDER_NOTE"
   | "GET_CUSTOMER"
   | "GET_OPPORTUNITY"
   | "GET_CONTACT"
